@@ -31,9 +31,13 @@ final class JwtFixture
      */
     private static array $signingKeys = [];
 
-    public static function createSignedJwt(array $claims, string $keyIdentifier = self::KEY_IDENTIFIER): string
+    /**
+     * @param array $header Parameters which replace or, with the value null, remove those of the default JOSE header
+     */
+    public static function createSignedJwt(array $claims, string $keyIdentifier = self::KEY_IDENTIFIER, array $header = []): string
     {
-        $header = self::base64UrlEncode(json_encode(['typ' => 'JWT', 'alg' => 'RS256', 'kid' => $keyIdentifier], JSON_THROW_ON_ERROR));
+        $header = array_filter(array_merge(['typ' => 'JWT', 'alg' => 'RS256', 'kid' => $keyIdentifier], $header), static fn (mixed $value): bool => $value !== null);
+        $header = self::base64UrlEncode(json_encode($header, JSON_THROW_ON_ERROR));
         $payload = self::base64UrlEncode(json_encode($claims, JSON_THROW_ON_ERROR));
         $signature = self::signingKey($keyIdentifier)
             ->withHash('sha256')
