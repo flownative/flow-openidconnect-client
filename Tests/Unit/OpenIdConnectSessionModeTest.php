@@ -22,6 +22,7 @@ use Flownative\OpenIdConnect\Client\Authentication\OpenIdConnectProvider;
 use Flownative\OpenIdConnect\Client\Authentication\OpenIdConnectSessionToken;
 use Flownative\OpenIdConnect\Client\Authentication\PersistedAccountResolver;
 use Flownative\OpenIdConnect\Client\Authentication\TokenArguments;
+use Flownative\OpenIdConnect\Client\BackChannelLogout\SessionTag;
 use Flownative\OpenIdConnect\Client\Tests\Unit\Fixtures\JwtFixture;
 use Flownative\OpenIdConnect\Client\Tests\Unit\Fixtures\OpenIdConnectClientFixture;
 use GuzzleHttp\Psr7\ServerRequest;
@@ -225,6 +226,7 @@ class OpenIdConnectSessionModeTest extends TestCase
         $resolver = $this->createStub(AccountResolverInterface::class);
         $resolver->method('resolve')->willReturn(self::createAccount('alice', 'SomeProvider'));
         $session = $this->createMock(SessionInterface::class);
+        $session->method('getTags')->willReturn([]);
         $session->method('isStarted')->willReturn(true);
         $session->expects($this->once())->method('putData')->with('flownative_oidc_refresh:SomeProvider', null);
 
@@ -242,6 +244,64 @@ class OpenIdConnectSessionModeTest extends TestCase
         $session->expects($this->once())->method('putData')->with('flownative_oidc_identity_token:SomeProvider', static::callback(static fn (string $jwt): bool => (IdentityToken::fromJwt($jwt)->values['sub'] ?? null) === 'alice'));
 
         [$provider, $token] = $this->createProviderAndTokenForReturn(resolver: $resolver, identityTokenOfLogin: $this->createIdentityTokenOfLogin($session));
+        $provider->authenticate($token);
+    }
+
+    #[Test]
+    public function authenticateTagsSessionForBackChannelLogout(): void
+    {
+        $resolver = $this->createStub(AccountResolverInterface::class);
+        $resolver->method('resolve')->willReturn(self::createAccount('alice', 'SomeProvider'));
+        $session = $this->createStub(SessionInterface::class);
+        $session->method('getTags')->willReturn([]);
+        $session->method('isStarted')->willReturn(true);
+        $addedTags = [];
+        $session->method('addTag')->willReturnCallback(static function (string $tag) use (&$addedTags): void {
+            $addedTags[] = $tag;
+        });
+
+        [$provider, $token] = $this->createProviderAndTokenForReturn(claims: ['sid' => 'the-session'], resolver: $resolver);
+        OpenIdConnectClientFixture::inject($provider, 'session', $session);
+        $provider->authenticate($token);
+
+        static::assertSame(TokenInterface::AUTHENTICATION_SUCCESSFUL, $token->getAuthenticationStatus());
+        static::assertSame([SessionTag::forSessionId(OpenIdConnectClientFixture::SERVICE_NAME, 'the-session')->value, SessionTag::forSubject(OpenIdConnectClientFixture::SERVICE_NAME, 'alice')->value], $addedTags);
+    }
+
+    #[Test]
+    public function authenticateRemovesOnlyTagsOfEarlierLoginWithSameServiceInSameSession(): void
+    {
+        $resolver = $this->createStub(AccountResolverInterface::class);
+        $resolver->method('resolve')->willReturn(self::createAccount('alice', 'SomeProvider'));
+        $earlierTag = SessionTag::forSubject(OpenIdConnectClientFixture::SERVICE_NAME, 'bob')->value;
+        $tagOfOtherService = SessionTag::forSubject('OtherService', 'bob')->value;
+        $session = $this->createStub(SessionInterface::class);
+        $session->method('isStarted')->willReturn(true);
+        $session->method('getTags')->willReturn([$earlierTag, $tagOfOtherService, 'Some-Other-Tag']);
+        $removedTags = [];
+        $session->method('removeTag')->willReturnCallback(static function (string $tag) use (&$removedTags): void {
+            $removedTags[] = $tag;
+        });
+
+        [$provider, $token] = $this->createProviderAndTokenForReturn(resolver: $resolver);
+        OpenIdConnectClientFixture::inject($provider, 'session', $session);
+        $provider->authenticate($token);
+
+        static::assertSame(TokenInterface::AUTHENTICATION_SUCCESSFUL, $token->getAuthenticationStatus());
+        static::assertSame([$earlierTag], $removedTags);
+    }
+
+    #[Test]
+    public function authenticateDoesNotTagSessionOfRejectedIdentity(): void
+    {
+        $resolver = $this->createStub(AccountResolverInterface::class);
+        $resolver->method('resolve')->willReturn(null);
+        $session = $this->createMock(SessionInterface::class);
+        $session->method('isStarted')->willReturn(true);
+        $session->expects($this->never())->method('addTag');
+
+        [$provider, $token] = $this->createProviderAndTokenForReturn(resolver: $resolver);
+        OpenIdConnectClientFixture::inject($provider, 'session', $session);
         $provider->authenticate($token);
     }
 

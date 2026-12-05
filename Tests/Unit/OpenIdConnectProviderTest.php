@@ -18,6 +18,7 @@ use Flownative\OpenIdConnect\Client\Authentication\OpenIdConnectProvider;
 use Flownative\OpenIdConnect\Client\Authentication\OpenIdConnectSessionToken;
 use Flownative\OpenIdConnect\Client\Authentication\OpenIdConnectToken;
 use Flownative\OpenIdConnect\Client\Authentication\StoredRefreshToken;
+use Flownative\OpenIdConnect\Client\BackChannelLogout\SessionTag;
 use Flownative\OpenIdConnect\Client\Tests\Unit\Fixtures\JwtFixture;
 use Flownative\OpenIdConnect\Client\Tests\Unit\Fixtures\OpenIdConnectClientFixture;
 use GuzzleHttp\Client as HttpClient;
@@ -1015,6 +1016,7 @@ class OpenIdConnectProviderTest extends TestCase
         $jwt = self::createJwt();
         $token = self::createTokenForFinishedAuthorization($jwt, 'the-new-refresh-token');
         $session = $this->createMock(SessionInterface::class);
+        $session->method('getTags')->willReturn([]);
         $session->method('canBeResumed')->willReturn(true);
         $session->method('isStarted')->willReturn(true);
         $session->expects($this->once())->method('renewId');
@@ -1032,6 +1034,7 @@ class OpenIdConnectProviderTest extends TestCase
         $token = self::createTokenForFinishedAuthorization($jwt, 'the-new-refresh-token');
         $started = false;
         $session = $this->createMock(SessionInterface::class);
+        $session->method('getTags')->willReturn([]);
         $session->method('canBeResumed')->willReturn(false);
         $session->method('isStarted')->willReturnCallback(static function () use (&$started): bool {
             return $started;
@@ -1067,6 +1070,7 @@ class OpenIdConnectProviderTest extends TestCase
     {
         $token = self::createTokenForFinishedAuthorization(self::createJwt(), '');
         $session = $this->createMock(SessionInterface::class);
+        $session->method('getTags')->willReturn([]);
         $session->method('canBeResumed')->willReturn(true);
         $session->method('isStarted')->willReturn(true);
         $session->expects($this->once())->method('renewId');
@@ -1075,6 +1079,35 @@ class OpenIdConnectProviderTest extends TestCase
         $this->createProvider(['roles' => ['Some.Package:User']], session: $session)->authenticate($token);
 
         static::assertSame(TokenInterface::AUTHENTICATION_SUCCESSFUL, $token->getAuthenticationStatus());
+    }
+
+    #[Test]
+    public function authenticateTagsSessionOfLoginForBackChannelLogout(): void
+    {
+        $token = self::createTokenForFinishedAuthorization(self::createJwt(['sid' => 'the-session']), 'the-new-refresh-token');
+        $session = $this->createStub(SessionInterface::class);
+        $session->method('getTags')->willReturn([]);
+        $session->method('canBeResumed')->willReturn(true);
+        $session->method('isStarted')->willReturn(true);
+        $addedTags = [];
+        $session->method('addTag')->willReturnCallback(static function (string $tag) use (&$addedTags): void {
+            $addedTags[] = $tag;
+        });
+
+        $this->createProvider(['roles' => ['Some.Package:User']], session: $session)->authenticate($token);
+
+        static::assertSame([SessionTag::forSessionId(OpenIdConnectClientFixture::SERVICE_NAME, 'the-session')->value, SessionTag::forSubject(OpenIdConnectClientFixture::SERVICE_NAME, 'alice')->value], $addedTags);
+    }
+
+    #[Test]
+    public function authenticateDoesNotTagSessionForTokenFromCookie(): void
+    {
+        $token = self::createTokenForCookieJwt(self::createJwt());
+        $session = $this->createMock(SessionInterface::class);
+        $session->method('isStarted')->willReturn(true);
+        $session->expects($this->never())->method('addTag');
+
+        $this->createProvider(['roles' => ['Some.Package:User']], session: $session)->authenticate($token);
     }
 
     #[Test]

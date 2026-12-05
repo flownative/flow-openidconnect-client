@@ -2,6 +2,7 @@
 declare(strict_types=1);
 namespace Flownative\OpenIdConnect\Client\BackChannelLogout;
 
+use Flownative\OpenIdConnect\Client\IdentityToken;
 use Neos\Flow\Annotations as Flow;
 
 /**
@@ -18,6 +19,34 @@ final readonly class SessionTag
     private function __construct(
         public string $value,
     ) {
+    }
+
+    /**
+     * Returns the tags for the session id and the subject of the login, leaving out what is not given
+     *
+     * @return self[]
+     */
+    public static function allForIdentityToken(string $serviceName, IdentityToken $identityToken): array
+    {
+        $sessionId = $identityToken->values['sid'] ?? null;
+        $subject = $identityToken->values['sub'] ?? null;
+        $hasSessionId = is_string($sessionId) && $sessionId !== '';
+        $tags = [];
+        if ($hasSessionId) {
+            $tags[] = self::forSessionId($serviceName, $sessionId);
+        }
+        if (is_string($subject) && $subject !== '') {
+            $tags[] = self::forSubject($serviceName, $subject);
+            if (!$hasSessionId) {
+                $tags[] = self::forSubjectWithoutSessionId($serviceName, $subject);
+            }
+        }
+        return $tags;
+    }
+
+    public static function isOfService(string $tag, string $serviceName): bool
+    {
+        return str_starts_with($tag, self::servicePrefix($serviceName));
     }
 
     public static function forSubject(string $serviceName, string $subject): self

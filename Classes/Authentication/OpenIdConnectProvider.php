@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Flownative\OpenIdConnect\Client\Authentication;
 
 use DateTimeImmutable;
+use Flownative\OpenIdConnect\Client\BackChannelLogout\SessionTag;
 use Flownative\OpenIdConnect\Client\ConnectionException;
 use Flownative\OpenIdConnect\Client\CookieSettings;
 use Flownative\OpenIdConnect\Client\ExpiredIdentityTokenException;
@@ -295,6 +296,7 @@ final class OpenIdConnectProvider extends AbstractProvider
         }
         // The identity provider expects the identity token as a hint when the user signs out
         $this->identityTokenOfLogin->rememberInSession($this->name, $validatedIdentityToken->identityToken);
+        $this->tagSessionForBackChannelLogout($validatedIdentityToken->identityToken);
         $authenticationToken->setAccount($account);
         $authenticationToken->setAuthenticationStatus(TokenInterface::AUTHENTICATION_SUCCESSFUL);
 
@@ -368,6 +370,28 @@ final class OpenIdConnectProvider extends AbstractProvider
         } elseif ($this->session->isStarted()) {
             // The refresh token of an earlier login in this browser must not outlive the new login
             $this->session->putData($this->getRefreshTokenSessionKey(), null);
+        }
+        $this->tagSessionForBackChannelLogout($identityToken);
+    }
+
+    /**
+     * Lets a back-channel logout for the subject or the session id of the login destroy the session
+     *
+     * The tags of an earlier login with this service go first, so that a logout of that user doesn't end the new login; the tags of
+     * other services stay, because their logins go on.
+     */
+    private function tagSessionForBackChannelLogout(IdentityToken $identityToken): void
+    {
+        if (!$this->session->isStarted()) {
+            return;
+        }
+        foreach ($this->session->getTags() as $tag) {
+            if (SessionTag::isOfService($tag, $this->options['serviceName'])) {
+                $this->session->removeTag($tag);
+            }
+        }
+        foreach (SessionTag::allForIdentityToken($this->options['serviceName'], $identityToken) as $sessionTag) {
+            $this->session->addTag($sessionTag->value);
         }
     }
 
