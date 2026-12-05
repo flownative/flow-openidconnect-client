@@ -4,6 +4,7 @@ namespace Flownative\OpenIdConnect\Client;
 
 use DateInterval;
 use DateTimeImmutable;
+use Flownative\OpenIdConnect\Client\BackChannelLogout\LogoutToken;
 use Neos\Cache\Exception as CacheException;
 use Neos\Flow\Annotations as Flow;
 
@@ -11,6 +12,7 @@ use Neos\Flow\Annotations as Flow;
  * Decides if an identity token can be trusted: signature, issuer, audience, authorized party, time, nonce and account identifier
  *
  * The OpenIdConnectProvider validates every token with it, and applications which obtain identity tokens in another way can do the same.
+ * Back-channel logout tokens pass the same checks of signature, issuer and audience.
  *
  * @see https://openid.net/specs/openid-connect-core-1_0.html#IDTokenValidation
  */
@@ -19,9 +21,6 @@ final class IdentityTokenValidator
 {
     /**
      * The expiration time is checked last, so that an ExpiredIdentityTokenException means that all other checks passed
-     *
-     * The keys come from the given client. If the token names a key which they don't contain, and claims to come from an expected
-     * issuer, the key set is reloaded, because the identity provider may have rotated its keys meanwhile.
      *
      * @throws ExpiredIdentityTokenException
      * @throws IdentityTokenRejectedException
@@ -34,34 +33,11 @@ final class IdentityTokenValidator
         $now ??= new DateTimeImmutable();
         $leewayInterval = new DateInterval('PT' . $requirements->leeway . 'S');
 
-        $jwks = $client->getJwks();
-        // A token which doesn't even claim to come from the identity provider can never be valid, so it must not trigger a reload
-        if ($identityToken->hasUnknownKeyIdentifier($jwks) && self::isIssuedByExpectedIssuer($identityToken, $requirements)) {
-            $jwks = $client->reloadJwks();
-        }
+        $this->checkSignatureIssuerAndAudience($identityToken, $client, $requirements);
 
-        try {
-            $hasValidSignature = $identityToken->hasValidSignature($jwks);
-        } catch (ServiceException $exception) {
-            throw new IdentityTokenRejectedException(sprintf('its signature could not be verified: %s', $exception->getMessage()), 1791540860, $exception);
-        }
-        if (!$hasValidSignature) {
-            throw new IdentityTokenRejectedException('its signature is invalid', 1791540861);
-        }
-
-        if (!self::isIssuedByExpectedIssuer($identityToken, $requirements)) {
-            throw new IdentityTokenRejectedException(sprintf('its issuer %s does not match the expected issuer', self::describeValue($identityToken->values['iss'] ?? null)), 1791540862);
-        }
-
-        $audienceMatches = false;
-        foreach ($requirements->audiences as $expectedAudience) {
-            if ($identityToken->audienceContains($expectedAudience)) {
-                $audienceMatches = true;
-                break;
-            }
-        }
-        if (!$audienceMatches) {
-            throw new IdentityTokenRejectedException(sprintf('its audience %s contains none of %s', self::describeValue($identityToken->values['aud'] ?? null), self::describeValue($requirements->audiences)), 1791540863);
+        // A logout token is signed for this client as well, but must never sign anyone in
+        if (self::isLogoutToken($identityToken)) {
+            throw new IdentityTokenRejectedException('it is a logout token', 1796482750);
         }
 
         // Only a token addressed to this client can be an identity token issued to it. Access tokens for an API, which other clients
@@ -95,6 +71,75 @@ final class IdentityTokenValidator
         }
 
         return new ValidatedIdentityToken($identityToken, $accountIdentifier);
+    }
+
+    /**
+     * Decides if a back-channel logout token can be trusted: signature, issuer and audience as for identity tokens, then its own claims
+     *
+     * Only the issuers, audiences and leeway of the requirements apply; a token issued more than the maximum age in seconds ago is rejected.
+     *
+     * @throws IdentityTokenRejectedException
+     * @throws ConnectionException if the key set can't be retrieved
+     * @throws ServiceException if the identity provider sends an invalid key set
+     * @throws CacheException
+     * @see https://openid.net/specs/openid-connect-backchannel-1_0.html#Validation
+     */
+    public function validateLogoutToken(IdentityToken $logoutToken, OpenIdConnectClient $client, IdentityTokenRequirements $requirements, int $maximumAge, ?DateTimeImmutable $now = null): LogoutToken
+    {
+        $this->checkSignatureIssuerAndAudience($logoutToken, $client, $requirements);
+        return LogoutToken::create($logoutToken, $now ?? new DateTimeImmutable(), $requirements->leeway, $maximumAge);
+    }
+
+    /**
+     * The keys come from the given client. If the token names a key which they don't contain, and claims to come from an expected
+     * issuer, the key set is reloaded, because the identity provider may have rotated its keys meanwhile.
+     *
+     * @throws IdentityTokenRejectedException
+     * @throws ConnectionException
+     * @throws ServiceException
+     * @throws CacheException
+     */
+    private function checkSignatureIssuerAndAudience(IdentityToken $identityToken, OpenIdConnectClient $client, IdentityTokenRequirements $requirements): void
+    {
+        $jwks = $client->getJwks();
+        // A token which doesn't even claim to come from the identity provider can never be valid, so it must not trigger a reload
+        if ($identityToken->hasUnknownKeyIdentifier($jwks) && self::isIssuedByExpectedIssuer($identityToken, $requirements)) {
+            $jwks = $client->reloadJwks();
+        }
+
+        try {
+            $hasValidSignature = $identityToken->hasValidSignature($jwks);
+        } catch (ServiceException $exception) {
+            throw new IdentityTokenRejectedException(sprintf('its signature could not be verified: %s', $exception->getMessage()), 1791540860, $exception);
+        }
+        if (!$hasValidSignature) {
+            throw new IdentityTokenRejectedException('its signature is invalid', 1791540861);
+        }
+
+        if (!self::isIssuedByExpectedIssuer($identityToken, $requirements)) {
+            throw new IdentityTokenRejectedException(sprintf('its issuer %s does not match the expected issuer', self::describeValue($identityToken->values['iss'] ?? null)), 1791540862);
+        }
+
+        $audienceMatches = false;
+        foreach ($requirements->audiences as $expectedAudience) {
+            if ($identityToken->audienceContains($expectedAudience)) {
+                $audienceMatches = true;
+                break;
+            }
+        }
+        if (!$audienceMatches) {
+            throw new IdentityTokenRejectedException(sprintf('its audience %s contains none of %s', self::describeValue($identityToken->values['aud'] ?? null), self::describeValue($requirements->audiences)), 1791540863);
+        }
+    }
+
+    private static function isLogoutToken(IdentityToken $token): bool
+    {
+        $events = $token->values['events'] ?? null;
+        if (is_array($events) && array_key_exists(LogoutToken::EVENT, $events)) {
+            return true;
+        }
+        $type = $token->getHeaderValue('typ');
+        return is_string($type) && in_array(strtolower($type), ['logout+jwt', 'application/logout+jwt'], true);
     }
 
     private static function isIssuedByExpectedIssuer(IdentityToken $identityToken, IdentityTokenRequirements $requirements): bool

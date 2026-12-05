@@ -14,6 +14,7 @@ namespace Flownative\OpenIdConnect\Client;
  */
 
 use DateTimeImmutable;
+use Flownative\OpenIdConnect\Client\BackChannelLogout\LogoutToken;
 use Flownative\OpenIdConnect\Client\Tests\Unit\Fixtures\JwtFixture;
 use Flownative\OpenIdConnect\Client\Tests\Unit\Fixtures\OpenIdConnectClientFixture;
 use GuzzleHttp\Client as HttpClient;
@@ -24,6 +25,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
+use stdClass;
 
 class IdentityTokenValidatorTest extends TestCase
 {
@@ -71,6 +73,25 @@ class IdentityTokenValidatorTest extends TestCase
         $this->expectException(IdentityTokenRejectedException::class);
         $this->expectExceptionCode($expectedExceptionCode);
         (new IdentityTokenValidator())->validate(self::createIdentityToken($claims), $this->createClient(), self::createRequirements(...$requirements), self::now());
+    }
+
+    public static function logoutTokens(): array
+    {
+        return [
+            'back-channel logout event' => [['events' => [LogoutToken::EVENT => new stdClass()]], []],
+            'type of a logout token' => [[], ['typ' => 'logout+jwt']],
+            'media type of a logout token' => [[], ['typ' => 'Application/Logout+JWT']],
+        ];
+    }
+
+    #[Test]
+    #[DataProvider('logoutTokens')]
+    public function validateRejectsLogoutToken(array $claims, array $header): void
+    {
+        $this->expectException(IdentityTokenRejectedException::class);
+        $this->expectExceptionCode(1796482750);
+        $identityToken = IdentityToken::fromJwt(JwtFixture::createSignedJwt(self::createClaims($claims), header: $header));
+        (new IdentityTokenValidator())->validate($identityToken, $this->createClient(), self::createRequirements(), self::now());
     }
 
     public static function acceptedTokens(): array
@@ -213,9 +234,65 @@ class IdentityTokenValidatorTest extends TestCase
         }
     }
 
+    public static function rejectedLogoutTokens(): array
+    {
+        return [
+            'other issuer' => [['iss' => 'https://evil.example.com/'], 1791540862],
+            'other audience' => [['aud' => 'other-client'], 1791540863],
+            'claims of a logout token missing' => [['jti' => null], 1788170224],
+            'nonce' => [['nonce' => 'the-nonce'], 1788169899],
+        ];
+    }
+
+    #[Test]
+    #[DataProvider('rejectedLogoutTokens')]
+    public function validateLogoutTokenRejectsTokenWhichFailsACheck(array $claims, int $expectedExceptionCode): void
+    {
+        $this->expectException(IdentityTokenRejectedException::class);
+        $this->expectExceptionCode($expectedExceptionCode);
+        (new IdentityTokenValidator())->validateLogoutToken(self::createLogoutToken($claims), $this->createClient(), self::createRequirements(), 300, self::now());
+    }
+
+    #[Test]
+    public function validateLogoutTokenRejectsTokenWithInvalidSignature(): void
+    {
+        [$header, , $signature] = explode('.', self::createLogoutToken()->asJwt());
+        [, $forgedClaims] = explode('.', self::createLogoutToken(['sub' => 'mallory'])->asJwt());
+
+        $this->expectException(IdentityTokenRejectedException::class);
+        $this->expectExceptionCode(1791540861);
+        (new IdentityTokenValidator())->validateLogoutToken(IdentityToken::fromJwt($header . '.' . $forgedClaims . '.' . $signature), $this->createClient(), self::createRequirements(), 300, self::now());
+    }
+
+    #[Test]
+    public function validateLogoutTokenReloadsKeySetForTokenSignedWithUnknownKey(): void
+    {
+        $httpClient = $this->createMock(HttpClient::class);
+        $httpClient->expects($this->once())->method('request')->willReturn(self::createJwksResponse(JwtFixture::KEY_IDENTIFIER, JwtFixture::ROTATED_KEY_IDENTIFIER));
+
+        $logoutToken = (new IdentityTokenValidator())->validateLogoutToken(self::createLogoutToken(keyIdentifier: JwtFixture::ROTATED_KEY_IDENTIFIER), $this->createClient(httpClient: $httpClient), self::createRequirements(), 300, self::now());
+
+        static::assertSame('alice', $logoutToken->subject);
+    }
+
+    #[Test]
+    public function validateLogoutTokenAcceptsTokenWithoutTheAccountIdentifierOfIdentityTokens(): void
+    {
+        $logoutToken = (new IdentityTokenValidator())->validateLogoutToken(self::createLogoutToken(['sub' => null]), $this->createClient(), self::createRequirements(), 300, self::now());
+
+        static::assertSame('the-session', $logoutToken->sessionId);
+        static::assertNull($logoutToken->subject);
+    }
+
     private static function createIdentityToken(array $claims = []): IdentityToken
     {
         return IdentityToken::fromJwt(JwtFixture::createSignedJwt(self::createClaims($claims)));
+    }
+
+    private static function createLogoutToken(array $claims = [], string $keyIdentifier = JwtFixture::KEY_IDENTIFIER): IdentityToken
+    {
+        $claims = self::createClaims(array_merge(['exp' => self::NOW + 120, 'sid' => 'the-session', 'jti' => 'the-token-id', 'events' => [LogoutToken::EVENT => new stdClass()]], $claims));
+        return IdentityToken::fromJwt(JwtFixture::createSignedJwt($claims, $keyIdentifier, ['typ' => 'logout+jwt']));
     }
 
     private static function createClaims(array $claims): array
