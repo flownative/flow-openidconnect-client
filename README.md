@@ -1252,7 +1252,8 @@ If a token names a key identifier ("kid") which the cached keys don't
 contain, and claims to come from the expected issuer, the plugin
 retrieves the keys again, at most once per minute. If they can't be
 retrieved, the token is not accepted, but it doesn't count as wrong
-credentials either.
+credentials either, and the keys are retrieved again after ten seconds
+at the earliest.
 Keys can therefore be rotated without further action. Tokens without a
 key identifier don't trigger this, so identity providers which don't
 send one may need the cache to be flushed after a rotation.

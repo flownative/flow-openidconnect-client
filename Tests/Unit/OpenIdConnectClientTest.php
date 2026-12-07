@@ -327,6 +327,27 @@ class OpenIdConnectClientTest extends TestCase
     }
 
     #[Test]
+    public function getJwksDoesNotRepeatFailedRequestForAFewSeconds(): void
+    {
+        $httpClient = $this->createMock(HttpClient::class);
+        $httpClient->expects(static::once())->method('request')->willThrowException(new ConnectException('Connection refused', $this->createStub(Request::class)));
+        $this->inject($this->oidcClient, 'settings', $this->settings);
+        $this->inject($this->oidcClient, 'httpClient', $httpClient);
+        $this->oidcClient->initializeObject();
+
+        try {
+            $this->oidcClient->getJwks();
+            static::fail('The failed request did not throw an exception');
+        } catch (ConnectionException $exception) {
+            static::assertSame(1559211266, $exception->getCode());
+        }
+
+        $this->expectException(ConnectionException::class);
+        $this->expectExceptionCode(1796638538);
+        $this->oidcClient->getJwks();
+    }
+
+    #[Test]
     public function getJwksThrowsExceptionOnMalformedResponseFromDiscoveryService(): void
     {
         $mockHttpClient = $this->createMock(HttpClient::class);
@@ -405,25 +426,60 @@ class OpenIdConnectClientTest extends TestCase
     }
 
     #[Test]
-    public function reloadJwksDoesNotRepeatFailedRequestWithinTheMinimumInterval(): void
+    public function reloadJwksAsksToRetryAfterFailedRequestAndRepeatsItOnlyAfterAFewSeconds(): void
     {
         $jwksUri = $this->settings['services']['test']['options']['jwksUri'];
-        $cachedJwks = [['kid' => 'the-old-key']];
+        $reloadedJwks = [['kid' => 'the-new-key']];
         $httpClient = $this->createMock(HttpClient::class);
-        $httpClient->expects(static::once())->method('request')->willThrowException(new ConnectException('Connection refused', $this->createStub(Request::class)));
+        $calls = 0;
+        $httpClient->expects(static::exactly(2))->method('request')->willReturnCallback(function () use (&$calls, $reloadedJwks): Response {
+            if (++$calls === 1) {
+                throw new ConnectException('Connection refused', $this->createStub(Request::class));
+            }
+            return new Response(200, [], json_encode(['keys' => $reloadedJwks], JSON_THROW_ON_ERROR));
+        });
         $this->inject($this->oidcClient, 'settings', $this->settings);
         $this->inject($this->oidcClient, 'httpClient', $httpClient);
         $this->oidcClient->initializeObject();
-        $this->jwksCache->set(sha1($jwksUri), $cachedJwks);
+        $this->jwksCache->set(sha1($jwksUri), [['kid' => 'the-old-key']]);
+
+        foreach ([1559211266, 1796638538] as $expectedExceptionCode) {
+            try {
+                $this->oidcClient->reloadJwks();
+                static::fail('The failed request did not throw an exception');
+            } catch (ConnectionException $exception) {
+                static::assertSame($expectedExceptionCode, $exception->getCode());
+            }
+        }
+        $this->jwksCache->remove(sha1($jwksUri) . '_failed');
+
+        static::assertSame($reloadedJwks, $this->oidcClient->reloadJwks());
+    }
+
+    #[Test]
+    public function reloadJwksKeepsItsMarkersOnlyForALimitedTime(): void
+    {
+        $lifetimes = [];
+        $jwksCache = $this->createStub(VariableFrontend::class);
+        $jwksCache->method('has')->willReturn(false);
+        $jwksCache->method('set')->willReturnCallback(static function (string $entryIdentifier, mixed $data, array $tags = [], ?int $lifetime = null) use (&$lifetimes): void {
+            $lifetimes[$entryIdentifier] = $lifetime;
+        });
+        $httpClient = $this->createStub(HttpClient::class);
+        $httpClient->method('request')->willThrowException(new ConnectException('Connection refused', $this->createStub(Request::class)));
+        $this->inject($this->oidcClient, 'settings', $this->settings);
+        $this->inject($this->oidcClient, 'httpClient', $httpClient);
+        $this->inject($this->oidcClient, 'jwksCache', $jwksCache);
+        $this->oidcClient->initializeObject();
 
         try {
             $this->oidcClient->reloadJwks();
-            static::fail('The failed request did not throw an exception');
-        } catch (ConnectionException $exception) {
-            static::assertSame(1559211266, $exception->getCode());
+        } catch (ConnectionException) {
         }
 
-        static::assertSame($cachedJwks, $this->oidcClient->reloadJwks());
+        $jwksCacheIdentifier = sha1($this->settings['services']['test']['options']['jwksUri']);
+        static::assertSame(60, $lifetimes[$jwksCacheIdentifier . '_reloaded'] ?? null);
+        static::assertSame(10, $lifetimes[$jwksCacheIdentifier . '_failed'] ?? null);
     }
 
     #[Test]
