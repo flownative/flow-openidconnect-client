@@ -348,6 +348,44 @@ class OpenIdConnectClientTest extends TestCase
     }
 
     #[Test]
+    public function getJwksDoesNotRequestAnEmptyKeySetAgainWhileItIsCached(): void
+    {
+        $httpClient = $this->createMock(HttpClient::class);
+        $httpClient->expects(static::once())->method('request')->willReturn(new Response(200, [], json_encode(['keys' => []], JSON_THROW_ON_ERROR)));
+        $this->inject($this->oidcClient, 'settings', $this->settings);
+        $this->inject($this->oidcClient, 'httpClient', $httpClient);
+        $this->oidcClient->initializeObject();
+
+        static::assertSame([], $this->oidcClient->getJwks());
+        static::assertSame([], $this->oidcClient->getJwks());
+    }
+
+    #[Test]
+    public function getJwksKeepsAnEmptyKeySetOnlyBriefly(): void
+    {
+        $lifetimes = [];
+        $jwksCache = $this->createStub(VariableFrontend::class);
+        $jwksCache->method('get')->willReturn(false);
+        $jwksCache->method('set')->willReturnCallback(static function (string $entryIdentifier, mixed $variable, array $tags = [], ?int $lifetime = null) use (&$lifetimes): void {
+            $lifetimes[] = $lifetime;
+        });
+        $httpClient = $this->createStub(HttpClient::class);
+        $httpClient->method('request')->willReturnOnConsecutiveCalls(
+            new Response(200, [], json_encode(['keys' => []], JSON_THROW_ON_ERROR)),
+            new Response(200, [], json_encode(['keys' => [['kid' => 'a-key']]], JSON_THROW_ON_ERROR)),
+        );
+        $this->inject($this->oidcClient, 'settings', $this->settings);
+        $this->inject($this->oidcClient, 'httpClient', $httpClient);
+        $this->oidcClient->initializeObject();
+        $this->inject($this->oidcClient, 'jwksCache', $jwksCache);
+
+        $this->oidcClient->getJwks();
+        $this->oidcClient->getJwks();
+
+        static::assertSame([60, null], $lifetimes);
+    }
+
+    #[Test]
     public function getJwksThrowsExceptionOnMalformedResponseFromDiscoveryService(): void
     {
         $mockHttpClient = $this->createMock(HttpClient::class);

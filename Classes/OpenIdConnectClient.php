@@ -68,6 +68,8 @@ final class OpenIdConnectClient
 
     private const int FAILED_JWKS_RETRY_INTERVAL = 10; # seconds
 
+    private const int EMPTY_JWKS_LIFETIME = 60; # seconds
+
     /**
      * Service name which identifies the configuration of this OpenID Connect Client instance
      */
@@ -397,7 +399,7 @@ final class OpenIdConnectClient
     public function getJwks(): array
     {
         $jwks = $this->jwksCache->get($this->getJwksCacheIdentifier());
-        return empty($jwks) ? $this->fetchJwks() : $jwks;
+        return is_array($jwks) ? $jwks : $this->fetchJwks();
     }
 
     /**
@@ -488,7 +490,8 @@ final class OpenIdConnectClient
             $this->jwksCache->set($failureMarkerIdentifier, true, [], self::FAILED_JWKS_RETRY_INTERVAL);
             throw $exception;
         }
-        $this->jwksCache->set($this->getJwksCacheIdentifier(), $jwks);
+        // An empty key set is kept only briefly, so that keys published soon after are found without waiting for a reload
+        $this->jwksCache->set($this->getJwksCacheIdentifier(), $jwks, [], $jwks === [] ? self::EMPTY_JWKS_LIFETIME : null);
         return $jwks;
     }
 
