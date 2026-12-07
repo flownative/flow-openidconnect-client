@@ -383,6 +383,23 @@ class BackChannelLogoutMiddlewareTest extends TestCase
         static::assertSame('60', $response->getHeaderLine('Retry-After'));
     }
 
+    #[Test]
+    public function processLogsRepeatedFailureToRetrieveKeySetOnlyAsNotice(): void
+    {
+        $httpClient = $this->createMock(HttpClient::class);
+        $httpClient->expects($this->once())->method('request')->willThrowException(new ConnectException('Connection refused', new Request('GET', OpenIdConnectClientFixture::JWKS_URI)));
+        $logger = $this->createMock(LoggerInterface::class);
+        $logger->expects($this->once())->method('error')->with(static::stringContains('Connection refused'));
+        $logger->expects($this->once())->method('notice')->with(static::stringContains('failed less than'));
+        $middleware = $this->createMiddleware(jwks: [], httpClient: $httpClient, logger: $logger);
+
+        $firstResponse = $middleware->process(self::createRequest(self::createLogoutTokenJwt()), self::createNextHandler());
+        $secondResponse = $middleware->process(self::createRequest(self::createLogoutTokenJwt(['jti' => 'another-token'])), self::createNextHandler());
+
+        static::assertSame(503, $firstResponse->getStatusCode());
+        static::assertSame(503, $secondResponse->getStatusCode());
+    }
+
     private function createMiddleware(?SessionManagerInterface $sessionManager = null, ?array $serviceSettings = ['backChannelLogout' => ['enabled' => true]], ?array $jwks = null, ?HttpClient $httpClient = null, ?LoggerInterface $logger = null, ?string $clientIssuer = null): BackChannelLogoutMiddleware
     {
         $client = OpenIdConnectClientFixture::createClient($this->createStub(OAuthClient::class), OpenIdConnectClientFixture::createHashService(), $this->createStub(LoggerInterface::class), $jwks ?? JwtFixture::createJwks(), $httpClient, $clientIssuer === null ? [] : ['issuer' => $clientIssuer]);

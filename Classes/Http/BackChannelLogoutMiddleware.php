@@ -53,6 +53,11 @@ final class BackChannelLogoutMiddleware implements MiddlewareInterface
      */
     private const int MAXIMUM_LOGOUT_TOKEN_LENGTH = 16384;
 
+    /**
+     * Code of the exception which says that the key set is not requested again yet, because its last request failed
+     */
+    private const int RECENTLY_FAILED_KEY_SET_REQUEST_CODE = 1796638538;
+
     #[Flow\InjectConfiguration(path: 'services')]
     protected array $serviceSettings = [];
 
@@ -113,7 +118,13 @@ final class BackChannelLogoutMiddleware implements MiddlewareInterface
             $this->logger?->error(sprintf('OpenID Connect: Could not process a logout token for service "%s": %s', $serviceName, $exception->getMessage()), LogEnvironment::fromMethodName(__METHOD__));
             return (new Response(500))->withHeader('Cache-Control', 'no-store');
         } catch (ConnectionException|ServiceException|CacheException $exception) {
-            $this->logger?->error(sprintf('OpenID Connect: Could not verify a logout token for service "%s": %s', $serviceName, $exception->getMessage()), LogEnvironment::fromMethodName(__METHOD__));
+            $message = sprintf('OpenID Connect: Could not verify a logout token for service "%s": %s', $serviceName, $exception->getMessage());
+            // The failed request itself was logged as an error already; any token can trigger the repetition, so it must not flood the log
+            if ($exception instanceof ConnectionException && $exception->getCode() === self::RECENTLY_FAILED_KEY_SET_REQUEST_CODE) {
+                $this->logger?->notice($message, LogEnvironment::fromMethodName(__METHOD__));
+            } else {
+                $this->logger?->error($message, LogEnvironment::fromMethodName(__METHOD__));
+            }
             return (new Response(503))->withHeader('Cache-Control', 'no-store')->withHeader('Retry-After', '60');
         }
 
