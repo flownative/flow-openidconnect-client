@@ -38,6 +38,8 @@ A few feature highlights of this package:
 - integration into Flow's session management based on JWT cookies, or
   sign-in to persisted accounts with an ordinary Flow session
 - signing out at the identity provider (RP-Initiated Logout)
+- ending sessions when the identity provider signs the user out
+  (Back-Channel Logout)
 - mapping of Flow user roles from claims
 - automatic JWT signature verification
 - authentication via bearer access token
@@ -746,6 +748,128 @@ back with the redirect. If you use it to recognise the return, make it
 unguessable and verify it without the session, for example with a
 cookie, because the session ends with the logout.
 
+## Back-Channel Logout
+
+When a user signs out at the identity provider, or in another
+application of the same identity provider, the identity provider can
+tell this application with a direct request, without the browser. The
+application then destroys the sessions of that login. This follows
+[OpenID Connect Back-Channel Logout 1.0](https://openid.net/specs/openid-connect-backchannel-1_0.html).
+
+Switch the endpoint on for a service; it is off by default:
+
+```yaml
+Flownative:
+  OpenIdConnect:
+    Client:
+      services:
+        acme:
+          options:
+            discoveryUri: 'https://id.example.com/.well-known/openid-configuration'
+            clientId: 'the-client'
+          backChannelLogout:
+            enabled: true
+```
+
+Then register the back-channel logout URI for the client at the
+identity provider. It is the path `/oidc/backchannellogout/` followed by
+the name of the service, here `https://app.example.com/oidc/backchannellogout/acme`.
+The identity provider calls it from its own servers, so it must be
+reachable from the internet, without a login or other protection in
+front of it. A middleware answers the request before routing.
+
+The endpoint accepts a logout token only if it is signed with a key of
+the identity provider, issued by the issuer of the service for its
+client id, and fulfils the specification: it has the back-channel
+logout event, a session id ("sid") or a subject ("sub"), an issuing and
+expiration time and an identifier ("jti"), and no nonce. If its header
+names a type, it must be "logout+jwt" or the generic "JWT", which some
+identity providers send. It must have been issued at most five minutes
+ago, give or take a minute for differing clocks, and its times must lie
+between 1970 and 9999. A logout token longer than 16 KB is rejected
+before it is decoded. Invalid tokens are answered with status 400,
+and with 503 if the key set of the identity provider can't be retrieved,
+so that the identity provider retries. After a failed attempt, the key
+set is not requested again for ten seconds. Conversely, a logout token
+is never accepted as identity token.
+
+If the identity provider sends logout tokens with a delay, allow older
+ones, in seconds:
+
+```yaml
+          backChannelLogout:
+            enabled: true
+            maximumTokenAge: 600
+```
+
+If the identity provider issues logout tokens under another issuer than
+identity tokens, set it for the service:
+
+```yaml
+          backChannelLogout:
+            enabled: true
+            issuer: 'https://id.example.com/logout'
+```
+
+This issuer must be literal: a placeholder such as `{tenantid}` is
+refused as a configuration error, because it would be filled from the
+logout token itself. The same applies to the issuer of the service if
+`backChannelLogout.issuer` isn't set; a multi-tenant service therefore
+needs the literal issuer of its tenant here.
+
+At each login, the authentication provider tags the session with the
+name of the service and the subject of the identity token, and with
+the service and the session id if the identity token has one. The tags
+name the service rather than the issuer, so that they match logout
+tokens issued under another issuer. The provider first removes the tags
+of an earlier login with the same service in the same session; tags of
+other services stay. A logout token with a session id destroys only the
+sessions of that login at the identity provider; if no session carries
+that session id, it destroys the logins of its subject whose identity
+token had no session id. A logout token without a session id destroys
+the sessions of its subject, which are all logins of the user with this
+service. Ask your identity provider to include the session id in
+identity tokens if you want to end only the login concerned.
+
+In the session mode, this ends the login. In the JWT mode, the session
+only holds the refresh token: the JWT cookie stays valid until it
+expires, and then can no longer be refreshed. Keep the lifetime of
+identity tokens short if you use the JWT mode with back-channel logout.
+
+The endpoint remembers the identifier of every logout token for each
+service until the token expires, and rejects a token which it received
+before. It remembers it only once the sessions are destroyed, so that
+the identity provider can retry if that fails; if remembering fails, it
+logs an error. The cache `Flownative_OpenIdConnect_Client_LogoutTokens`
+keeps them in files and is persistent, so that flushing the caches
+doesn't make received tokens acceptable again. If
+the application runs on several servers, configure a backend which they
+share, for example Redis:
+
+```yaml
+Flownative_OpenIdConnect_Client_LogoutTokens:
+  backend: Neos\Cache\Backend\RedisBackend
+  backendOptions:
+    hostname: 'redis.example.com'
+    database: 2
+```
+
+The session storage must be shared as well, which it usually is in
+such a setup.
+
+Redis is recommended in any case, because it removes expired entries
+by itself. The file backend keeps them until the garbage collection of
+the cache runs, so with that backend run it periodically, for example
+once a day:
+
+```bash
+./flow flow:cache:collectgarbage --cache-identifier Flownative_OpenIdConnect_Client_LogoutTokens
+```
+
+If the endpoint can't look up the identifiers, because the cache backend
+is unavailable, it answers with the status 503, so that the identity
+provider retries later.
+
 ## Client Credentials Grant
 
 Client Credentials Grant is a bit simpler than Authorization Code Grant,
@@ -1128,7 +1252,8 @@ If a token names a key identifier ("kid") which the cached keys don't
 contain, and claims to come from the expected issuer, the plugin
 retrieves the keys again, at most once per minute. If they can't be
 retrieved, the token is not accepted, but it doesn't count as wrong
-credentials either.
+credentials either, and the keys are retrieved again after ten seconds
+at the earliest.
 Keys can therefore be rotated without further action. Tokens without a
 key identifier don't trigger this, so identity providers which don't
 send one may need the cache to be flushed after a rotation.

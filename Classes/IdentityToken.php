@@ -121,6 +121,14 @@ class IdentityToken
     }
 
     /**
+     * Returns a parameter of the JOSE header, or null if the header doesn't contain it
+     */
+    public function getHeaderValue(string $name): mixed
+    {
+        return $this->header[$name] ?? null;
+    }
+
+    /**
      * Verifies the signature (JWS) of this token with the matching keys of the given JSON Web Key Set
      *
      * If the token names a key identifier, only the key with this identifier is used. Otherwise,

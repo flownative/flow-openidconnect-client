@@ -66,6 +66,8 @@ final class OpenIdConnectClient
 
     private const int MINIMUM_JWKS_RELOAD_INTERVAL = 60; # seconds
 
+    private const int FAILED_JWKS_RETRY_INTERVAL = 10; # seconds
+
     /**
      * Service name which identifies the configuration of this OpenID Connect Client instance
      */
@@ -401,8 +403,9 @@ final class OpenIdConnectClient
     /**
      * Retrieves the JSON Web Key Set again, although it is cached, for example because a token names a key which the cached key set doesn't contain
      *
-     * The key set is retrieved at most once per minute, even if the request fails, so that tokens with made-up key identifiers can't
-     * flood the identity provider with requests. Within that minute, the cached key set is returned.
+     * The key set is retrieved at most once per minute, so that tokens with made-up key identifiers can't flood the identity provider
+     * with requests. Within that minute, the cached key set is returned. A failed request doesn't count, so that a token signed with a
+     * rotated key is asked to be retried rather than rejected; it is repeated after a few seconds at the earliest.
      *
      * The limit is kept in the cache of the key set, so it applies per cache: with a cache which isn't shared, per node. Parallel requests
      * may each reload the key set once in the same moment, before one of them has recorded the reload. Both are acceptable for keys.
@@ -418,7 +421,12 @@ final class OpenIdConnectClient
             return $this->getJwks();
         }
         $this->jwksCache->set($reloadMarkerIdentifier, true, [], self::MINIMUM_JWKS_RELOAD_INTERVAL);
-        return $this->fetchJwks();
+        try {
+            return $this->fetchJwks();
+        } catch (ConnectionException|ServiceException $exception) {
+            $this->jwksCache->remove($reloadMarkerIdentifier);
+            throw $exception;
+        }
     }
 
     /**
@@ -462,11 +470,33 @@ final class OpenIdConnectClient
     }
 
     /**
+     * A failed request is not repeated for a few seconds, so that tokens can't make every request wait for an unavailable identity provider
+     *
      * @throws CacheException
      * @throws ConnectionException
      * @throws ServiceException
      */
     private function fetchJwks(): array
+    {
+        $failureMarkerIdentifier = $this->getJwksCacheIdentifier() . '_failed';
+        if ($this->jwksCache->has($failureMarkerIdentifier)) {
+            throw new ConnectionException(sprintf('OpenID Connect Client: Retrieving JWKS from %s failed less than %d seconds ago', $this->options['jwksUri'], self::FAILED_JWKS_RETRY_INTERVAL), 1796638538);
+        }
+        try {
+            $jwks = $this->requestJwks();
+        } catch (ConnectionException|ServiceException $exception) {
+            $this->jwksCache->set($failureMarkerIdentifier, true, [], self::FAILED_JWKS_RETRY_INTERVAL);
+            throw $exception;
+        }
+        $this->jwksCache->set($this->getJwksCacheIdentifier(), $jwks);
+        return $jwks;
+    }
+
+    /**
+     * @throws ConnectionException
+     * @throws ServiceException
+     */
+    private function requestJwks(): array
     {
         try {
             $response = $this->httpClient()->request('GET', $this->options['jwksUri']);
@@ -482,9 +512,7 @@ final class OpenIdConnectClient
         if (!is_array($response) || !isset($response['keys']) || !is_array($response['keys'])) {
             throw new ServiceException(sprintf('OpenID Connect Client: Invalid response data while retrieving JWKS from %s', $this->options['jwksUri']), 1559211340);
         }
-        $jwks = $response['keys'];
-        $this->jwksCache->set($this->getJwksCacheIdentifier(), $jwks);
-        return $jwks;
+        return $response['keys'];
     }
 
     private function getJwksCacheIdentifier(): string

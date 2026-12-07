@@ -9,3 +9,12 @@ Flownative_OpenIdConnect_Client_JWKs:
   backend: Neos\Cache\Backend\FileBackend
   backendOptions:
     defaultLifetime: 3600
+
+# Identifiers of the received back-channel logout tokens. Applications with several instances use a shared backend, such as Redis.
+# Persistent, so that flushing the caches doesn't make received tokens acceptable again.
+Flownative_OpenIdConnect_Client_LogoutTokens:
+  frontend: Neos\Cache\Frontend\VariableFrontend
+  persistent: true
+  backend: Neos\Cache\Backend\FileBackend
+  backendOptions:
+    defaultLifetime: 600

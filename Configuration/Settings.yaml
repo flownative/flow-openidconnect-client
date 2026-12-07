@@ -15,6 +15,10 @@ Flownative:
 #            discoveryUri: 'https://example.com/.well-known/openid-configuration'
 #            clientId: '@!EDD5.370D.8247.FED9!0001!B1C9.92C1!1008!13DB.54D8.65DE.2761'
 #            clientSecret: 'very-secret'
+#          backChannelLogout:
+#            enabled: true
+#            # Seconds after its issuing time until which a logout token is accepted
+#            maximumTokenAge: 300
 
 #Neos:
 #  Flow:
