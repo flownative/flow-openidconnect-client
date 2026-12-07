@@ -200,6 +200,24 @@ class OpenIdConnectClientTest extends TestCase
         static::assertSame($expectedAccessToken->getExpires(), $actualAccessToken->getExpires());
     }
 
+    /**
+     * @test
+     * @throws
+     */
+    public function getIdentityTokenAcceptsAuthorizationWithoutRefreshToken(): void
+    {
+        $base64UrlEncode = static fn (string $value): string => rtrim(strtr(base64_encode($value), '+/', '-_'), '=');
+        $jwt = $base64UrlEncode('{"alg":"RS256","typ":"JWT"}') . '.' . $base64UrlEncode('{"sub":"the-subject"}') . '.' . $base64UrlEncode('the-signature');
+
+        $authorization = new Authorization('the-authorization', 'test', 'the-client', Authorization::GRANT_AUTHORIZATION_CODE, 'openid');
+        $authorization->setSerializedAccessToken(json_encode(new AccessToken(['access_token' => 'the-access-token', 'id_token' => $jwt]), JSON_THROW_ON_ERROR));
+        $this->oAuthClient->method('getAuthorization')->with('the-authorization')->willReturn($authorization);
+
+        $tokenSet = $this->oidcClient->getIdentityToken('the-authorization');
+
+        static::assertSame('', $tokenSet->refreshToken);
+    }
+
     public static function authorizationScopes(): array
     {
         return [
