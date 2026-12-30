@@ -171,8 +171,25 @@ class IdentityTokenTest extends TestCase
             'empty list of audiences' => [[], 'client-a', false],
             'numeric audience compared strictly' => [['1e3'], '1000', false],
             'no audience' => [null, 'client-a', false],
-            'object instead of list' => [['x' => 'client-a'], 'client-a', false],
         ];
+    }
+
+    public static function invalidAudiences(): array
+    {
+        return [
+            'object instead of list' => [['x' => 'client-a']],
+            'list containing a number' => [['client-a', 1]],
+            'number' => [1],
+        ];
+    }
+
+    #[Test]
+    #[DataProvider('invalidAudiences')]
+    public function fromJwtRejectsAudienceThatIsNotAStringOrAListOfStrings(array|int $audienceClaim): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionCode(1798624512);
+        IdentityToken::fromJwt(self::createUnsignedJwt(['iss' => 'https://id.example.com', 'sub' => 'subject', 'aud' => $audienceClaim]));
     }
 
     #[Test]
