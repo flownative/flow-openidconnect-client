@@ -101,6 +101,11 @@ class IdentityToken
             }
         }
 
+        // lcobucci/jwt 5.7+ rejects such an audience while parsing, older versions accept it; reject it consistently
+        if (array_key_exists(RegisteredClaims::AUDIENCE, $identityTokenArray) && !self::isValidAudienceClaim($identityTokenArray[RegisteredClaims::AUDIENCE])) {
+            throw new InvalidArgumentException('The audience claim of the JWT must be a string or a list of strings.', 1798624512);
+        }
+
         try {
             $parsedJwt = (new Parser(new JoseEncoder()))->parse($jwt);
         } catch (JwtException $exception) {
@@ -294,6 +299,25 @@ class IdentityToken
             return false;
         }
         return !isset($key['alg']) || $key['alg'] === $algorithm;
+    }
+
+    /**
+     * The "aud" claim must be a single string or a list of strings (RFC 7519, section 4.1.3)
+     */
+    private static function isValidAudienceClaim(mixed $claim): bool
+    {
+        if (is_string($claim)) {
+            return true;
+        }
+        if (!is_array($claim) || !array_is_list($claim)) {
+            return false;
+        }
+        foreach ($claim as $audience) {
+            if (!is_string($audience)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
